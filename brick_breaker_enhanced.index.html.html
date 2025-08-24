@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Brick Breaker — Enhanced</title>
+<style>
+  :root {
+    --bg:#0f1220; --fg:#e8eaf6; --muted:#9aa0b4;
+    --accent:#7cc5ff; --good:#78e08f; --warn:#ffb142; --bad:#ff6b6b;
+  }
+  html,body { height:100%; margin:0; background:#0f1220; color:var(--fg); font-family:sans-serif; }
+  .wrap { display:grid; place-items:center; height:100%; padding:16px; }
+  .card { width:min(980px, 100%); background:rgba(255,255,255,0.04);
+          border:1px solid rgba(255,255,255,0.08);
+          border-radius:20px; padding:16px; box-shadow:0 20px 40px rgba(0,0,0,0.25); }
+  header { display:flex; align-items:center; gap:12px; padding:8px 12px 12px; }
+  .title { font-size: clamp(18px, 2.8vw, 28px); font-weight: 800; }
+  .spacer { flex:1; }
+  .btn { border:1px solid rgba(255,255,255,0.14);
+         background:linear-gradient(0deg, rgba(255,255,255,0.03), rgba(255,255,255,0.08));
+         color:var(--fg); padding:10px 14px; border-radius:12px; cursor:pointer; font-weight:700; }
+  canvas { width:100%; height:auto; background:#000; border-radius:12px; display:block; }
+  footer { margin-top:10px; color:var(--muted); font-size:12px; text-align:center; }
+  #touchControls { display:none; position:absolute; bottom:40px; left:0; right:0; text-align:center; }
+  #touchControls button { background:rgba(255,255,255,0.15); border:1px solid rgba(255,255,255,0.3);
+    border-radius:12px; margin:0 20px; padding:16px 32px; font-size:20px; color:#fff; }
+  @media (max-width:700px){ #touchControls { display:block; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <header>
+      <div class="title">Brick Breaker — Enhanced</div>
+      <div class="spacer"></div>
+      <button id="startBtn" class="btn">▶ Play / Pause</button>
+      <button id="resetBtn" class="btn">↺ Reset</button>
+      <button id="muteBtn" class="btn">🔊 Sound</button>
+    </header>
+    <canvas id="game" width="900" height="600"></canvas>
+    <footer>Enhanced with power-ups, sounds, levels, and mobile support.</footer>
+  </div>
+</div>
+<div id="touchControls">
+  <button id="leftBtn">⬅</button>
+  <button id="rightBtn">➡</button>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const startBtn = document.getElementById('startBtn');
+  const resetBtn = document.getElementById('resetBtn');
+  const muteBtn = document.getElementById('muteBtn');
+
+  let running = false, level = 1, score = 0, lives = 3, combo = 0;
+  let high = Number(localStorage.getItem('bb_high') || 0);
+  let keys = new Set(), touchX=null;
+  let muted=false;
+  let balls=[], bricks=[], powerups=[], particles=[];
+  const paddle={w:140,h:16,x:W/2-70,y:H-40,speed:9};
+  const rand=(a,b)=>a+Math.random()*(b-a);
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+  function makeLevel(n){
+    bricks=[];
+    const cols=8+Math.min(4,n), rows=4+Math.min(3,Math.floor(n/2));
+    const bw=(W-80)/cols, bh=20, gap=4;
+    for(let r=0;r<rows;r++){
+      for(let c=0;c<cols;c++){
+        const type=(Math.random()<0.1)?'p':(Math.random()<0.2)?'h':'n';
+        bricks.push({x:40+c*(bw+gap), y:80+r*(bh+gap), w:bw, h:bh, type:type, hp:(type==='h'?2:1)});
+      }
+    }
+  }
+
+  function newBall(){
+    return {x:paddle.x+paddle.w/2,y:paddle.y-10,vx:0,vy:0,r:8,speed:6,stuck:true,fire:false};
+  }
+
+  function launch(b){
+    if(!b.stuck)return;
+    const ang=rand(-0.5,0.5);
+    b.vx=Math.sin(ang)*b.speed; b.vy=-Math.cos(ang)*b.speed; b.stuck=false;
+  }
+
+  function reflect(b,nx,ny){
+    const dot=b.vx*nx+b.vy*ny;
+    b.vx-=2*dot*nx; b.vy-=2*dot*ny;
+  }
+
+  function emit(x,y,n=10){for(let i=0;i<n;i++)particles.push({x,y,vx:rand(-2,2),vy:rand(-2,0),life:rand(0.5,1)})}
+
+  function dropPower(x,y){
+    const kinds=['multi','fire','grow','shrink','slow','fast'];
+    const k=kinds[Math.floor(Math.random()*kinds.length)];
+    powerups.push({x,y,w:20,h:20,kind:k,vy:2});
+  }
+
+  function activatePower(p){
+    if(p.kind==='multi'){
+      let nb=newBall(); nb.stuck=false; nb.x=balls[0].x; nb.y=balls[0].y; nb.vx=-balls[0].vx; nb.vy=balls[0].vy; balls.push(nb);
+    }else if(p.kind==='fire'){balls.forEach(b=>b.fire=true);}
+    else if(p.kind==='grow'){paddle.w=clamp(paddle.w+40,100,220);}
+    else if(p.kind==='shrink'){paddle.w=clamp(paddle.w-40,60,220);}
+    else if(p.kind==='slow'){balls.forEach(b=>{b.vx*=0.7;b.vy*=0.7;});}
+    else if(p.kind==='fast'){balls.forEach(b=>{b.vx*=1.3;b.vy*=1.3;});}
+  }
+
+  function update(dt){
+    let dir=0;if(keys.has('ArrowLeft'))dir-=1;if(keys.has('ArrowRight'))dir+=1;
+    if(touchX!==null){const cx=clamp(touchX-canvas.getBoundingClientRect().left,0,canvas.clientWidth);
+      const target=cx/canvas.clientWidth*W-paddle.w/2;paddle.x+=clamp(target-paddle.x,-paddle.speed*2,paddle.speed*2);} 
+    else paddle.x+=dir*paddle.speed*60*dt;
+    paddle.x=clamp(paddle.x,6,W-paddle.w-6);
+
+    for(const b of balls){
+      if(b.stuck){b.x=paddle.x+paddle.w/2;b.y=paddle.y-b.r-2;continue;}
+      b.x+=b.vx*60*dt;b.y+=b.vy*60*dt;
+      if(b.x<b.r||b.x>W-b.r)b.vx*=-1;
+      if(b.y<b.r+40)b.vy*=-1;
+      if(b.y-b.r>H){balls.splice(balls.indexOf(b),1);continue;}
+      if(b.y+b.r>=paddle.y&&b.x>=paddle.x&&b.x<=paddle.x+paddle.w&&b.vy>0){
+        const hit=(b.x-paddle.x)/paddle.w-0.5,ang=hit*Math.PI*0.8,speed=Math.min(b.speed+combo*0.1,12);
+        b.vx=Math.sin(ang)*speed;b.vy=-Math.cos(ang)*speed;combo++;emit(b.x,paddle.y,12);
+        if(!muted)new AudioContext().resume().then(()=>{let o=new AudioContext().createOscillator();o.type='square';o.frequency.value=400;o.connect(new AudioContext().destination);o.start();o.stop(0.1);});
+      }
+      for(const br of bricks){
+        if(br.hp<=0)continue;
+        if(b.x+b.r<br.x||b.x-b.r>br.x+br.w||b.y+b.r<br.y||b.y-b.r>br.y+br.h)continue;
+        reflect(b,0,-1); br.hp--; score+=50+combo*5; emit(b.x,b.y,10);
+        if(Math.random()<0.1)dropPower(br.x+br.w/2,br.y+br.h/2);
+        if(br.hp<=0&&br.type==='p')score+=100;
+        if(!muted)new AudioContext().resume().then(()=>{let o=new AudioContext().createOscillator();o.frequency.value=600;o.connect(new AudioContext().destination);o.start();o.stop(0.08);});
+      }
+    }
+    if(balls.length===0){lives--;combo=0;paddle.w=140;if(lives<=0)running=false;else balls=[newBall()];}
+    if(bricks.every(b=>b.hp<=0)){level++;combo=0;makeLevel(level);balls=[newBall()];}
+    for(const p of powerups){p.y+=p.vy;if(p.y+p.h>=paddle.y&&p.x>=paddle.x&&p.x<=paddle.x+paddle.w){activatePower(p);powerups.splice(powerups.indexOf(p),1);}}
+    particles=particles.filter(p=>(p.life-=dt)>0);
+  }
+
+  function render(){
+    ctx.fillStyle=ctx.createLinearGradient(0,0,W,H);ctx.fillStyle.addColorStop(0,'#0f0f2a');ctx.fillStyle.addColorStop(1,'#1a1a40');ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#fff';ctx.font='16px sans-serif';ctx.fillText(`Score:${score}`,20,25);ctx.fillText(`Level:${level}`,150,25);ctx.fillText(`Lives:${lives}`,250,25);ctx.fillText(`High:${high}`,350,25);
+    for(const br of bricks){if(br.hp<=0)continue;ctx.fillStyle=(br.type==='h'?'#4a6cf7':br.type==='p'?'#27ae60':'#ff7f50');ctx.fillRect(br.x,br.y,br.w,br.h);}
+    ctx.fillStyle='#aabbee';ctx.fillRect(paddle.x,paddle.y,paddle.w,paddle.h);
+    for(const b of balls){ctx.fillStyle=b.fire?'#ff4444':'#fff';ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.fill();}
+    ctx.fillStyle='#ffff00';for(const p of powerups){ctx.fillRect(p.x,p.y,p.w,p.h);}
+    ctx.fillStyle='#fff';for(const p of particles){ctx.fillRect(p.x,p.y,2,2);}
+    if(!running){ctx.fillStyle='rgba(0,0,0,0.5)';ctx.fillRect(0,0,W,H);ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='30px sans-serif';ctx.fillText(lives<=0?'Game Over':'Paused',W/2,H/2);}
+  }
+
+  let last=0;function loop(t){const dt=(t-last)/1000;last=t;if(running)update(dt);render();requestAnimationFrame(loop);}requestAnimationFrame(loop);
+  document.addEventListener('keydown',e=>{keys.add(e.code);if(e.code==='Space'){launch(balls[0]);running=true;}if(e.key.toLowerCase()==='p')running=!running;});
+  document.addEventListener('keyup',e=>keys.delete(e.code));
+  canvas.addEventListener('pointerdown',e=>{if(balls[0].stuck){launch(balls[0]);running=true;}touchX=e.clientX;});
+  canvas.addEventListener('pointermove',e=>touchX=e.clientX);
+  canvas.addEventListener('pointerup',()=>touchX=null);
+  startBtn.onclick=()=>{running=!running}; resetBtn.onclick=()=>{level=1;score=0;lives=3;makeLevel(level);balls=[newBall()];running=false;};
+  muteBtn.onclick=()=>{muted=!muted;muteBtn.textContent=muted?'🔇 Muted':'🔊 Sound'};
+  document.getElementById('leftBtn').onpointerdown=()=>keys.add('ArrowLeft');document.getElementById('leftBtn').onpointerup=()=>keys.delete('ArrowLeft');
+  document.getElementById('rightBtn').onpointerdown=()=>keys.add('ArrowRight');document.getElementById('rightBtn').onpointerup=()=>keys.delete('ArrowRight');
+  makeLevel(level);balls=[newBall()];
+})();
+</script>
+</body>
+</html>
